@@ -110,6 +110,7 @@ class NewPasswordForm(forms.Form):
 class ProfileForm(forms.Form):
     full_name = TextField(label="Nom complet (affiché à l'administrateur)", max_length=120)
     phone = PhoneField(label="Numéro WhatsApp", required=False, help_text="L'administrateur pourra vous écrire en un clic.")
+    password = forms.CharField(label="Votre mot de passe (pour confirmer)", strip=False, widget=forms.PasswordInput(attrs={"autocomplete": "current-password"}))
 
 
 class ChangePasswordForm(forms.Form):

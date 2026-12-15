@@ -16,7 +16,7 @@ from .. import crypto
 from ..forms import ChildForm
 from ..models import Event, Registration, RegistrationLink, ScanLog
 from ..qr import build_fragment, verify_fragment
-from ..utils import client_ip, rate_limited
+from ..utils import client_ip, rate_limited, session_put, session_take
 
 SW_REVISION = "2"
 SW_ASSETS = [
@@ -110,7 +110,10 @@ def link_form(request, token):
     ctx = {"link": link, "event": event, "names": names}
 
     if not link.is_usable:
-        return render(request, "public/link_closed.html", ctx, status=410 if link.is_full else 403)
+        if not link.is_active or link.expires_at <= timezone.now():
+            # Lien désactivé (ex. envoyé à la mauvaise personne) ou expiré : on ne montre plus rien.
+            ctx["names"] = []
+        return render(request, "public/link_closed.html", ctx, status=410 if link.is_full and link.is_active else 403)
 
     if request.method == "POST":
         if rate_limited(f"linkpost:{client_ip(request)}", 300, 600):
@@ -130,17 +133,17 @@ def link_form(request, token):
                 reg = _create_registration(link, d)
             except _Full:
                 return render(request, "public/link_closed.html", ctx, status=410)
-            request.session[session_key] = {k: d.get(k, "") for k in FAMILY_FIELDS}
-            request.session[f"last_{link.pk}"] = reg.full_name
+            session_put(request.session, session_key, {k: d.get(k, "") for k in FAMILY_FIELDS})
+            session_put(request.session, f"last_{link.pk}", reg.full_name)
             return redirect(request.path + "?ok=1")
     else:
         from .errors import pop_retry
 
-        form = ChildForm(initial={**(request.session.get(session_key) or {}), **pop_retry(request)})
+        form = ChildForm(initial={**(session_take(request.session, session_key) or {}), **pop_retry(request)})
 
     ctx["form"] = form
     if request.GET.get("ok"):
-        ctx["just_added"] = request.session.pop(f"last_{link.pk}", None)
+        ctx["just_added"] = session_take(request.session, f"last_{link.pk}", pop=True)
     return render(request, "public/link_form.html", ctx)
 
 
@@ -208,12 +211,22 @@ def offline(request):
     return render(request, "public/offline.html")
 
 
+_DB_READY = False
+
+
 def healthz(request):
-    """Contrôle de santé Railway : vérifie que la base répond."""
+    """Contrôle de santé Railway : base joignable et à jour. Le calcul (coûteux) des migrations
+    n'est fait qu'une fois par processus, pour qu'on ne puisse pas surcharger le serveur avec."""
+    global _DB_READY
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
 
-    executor = MigrationExecutor(connection)
-    if executor.migration_plan(executor.loader.graph.leaf_nodes()):
-        return HttpResponse("migrations en attente", status=503, content_type="text/plain")
+    if not _DB_READY:
+        executor = MigrationExecutor(connection)
+        if executor.migration_plan(executor.loader.graph.leaf_nodes()):
+            return HttpResponse("migrations en attente", status=503, content_type="text/plain")
+        _DB_READY = True
+    else:
+        with connection.cursor() as c:
+            c.execute("SELECT 1")
     return HttpResponse("ok", content_type="text/plain")

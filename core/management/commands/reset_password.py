@@ -4,7 +4,7 @@ principal (qui n'a personne au-dessus de lui dans la console). Ne fonctionne que
 from django.core.management.base import BaseCommand, CommandError
 
 from core.models import AuditLog, User
-from core.services import RESET_LINK_HOURS, create_password_reset_link
+from core.services import RESET_LINK_HOURS, create_password_reset_link, reset_two_factor
 
 
 class Command(BaseCommand):
@@ -18,11 +18,9 @@ class Command(BaseCommand):
         user = User.objects.filter(email__iexact=email.strip()).first()
         if user is None:
             raise CommandError("Aucun compte avec cette adresse.")
-        if reset_2fa:
-            user.totp_secret = ""  # nosec B105
-            user.totp_confirmed = False
-            user.totp_last_step = 0
-            user.save(update_fields=["totp_secret", "totp_confirmed", "totp_last_step"])
+        code_url = reset_two_factor(user) if reset_2fa else None
         url = create_password_reset_link(user)
         AuditLog.objects.create(action="password_reset_link_cli", detail=f"{user.email} 2fa={'oui' if reset_2fa else 'non'}")
-        self.stdout.write(f"Lien pour {user.full_name} ({user.title}), valable {RESET_LINK_HOURS} h, une seule fois :\n{url}")
+        self.stdout.write(f"Lien « nouveau mot de passe » pour {user.full_name} ({user.title}), valable {RESET_LINK_HOURS} h, une seule fois :\n{url}")
+        if code_url:
+            self.stdout.write(f"Lien « nouveau code de sécurité » (à ouvrir en premier) :\n{code_url}")

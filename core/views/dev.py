@@ -15,8 +15,8 @@ from ..forms import DeleteAccountForm, EditChildForm, EventForm, InviteForm, Lin
 from ..models import AuditLog, Event, Invitation, Registration, RegistrationLink, ScanLog, User
 from ..roles import DEV_ROLES, clean_roles
 from ..security import developer_required, lead_dev_required, role_required, two_factor_paused_until
-from ..services import create_password_reset_link, pdf_response, purge_event, reset_all_data
-from ..utils import audit, rate_count, rate_limited, reset_rate, wa_number
+from ..services import create_password_reset_link, reset_two_factor, pdf_response, purge_event, reset_all_data
+from ..utils import audit, rate_count, rate_limited, reset_rate, session_put, session_take, wa_number
 
 
 def ctx(nav, **extra):
@@ -178,7 +178,7 @@ def link_create(request):
             expires_at=link_expiry(d["valid_days"]), created_by=request.user,
         )
         audit(request, "link_created", f"{link.pk} · {link.label} · {link.quota} place(s) · {link.amount_received} F")
-        request.session[f"newlink_{link.pk}"] = token
+        session_put(request.session, f"newlink_{link.pk}", token)
         return redirect("dev:link_detail", pk=link.pk)
     prices = {str(e.pk): e.price_per_child for e in form.fields["event"].queryset}
     return render(request, "dev/link_form.html", ctx("new", form=form, prices=prices))
@@ -187,7 +187,7 @@ def link_create(request):
 @role_required("links", "registrations", "documents")
 def link_detail(request, pk):
     link = get_object_or_404(live_links().select_related("event", "created_by"), pk=pk)
-    token = request.session.pop(f"newlink_{link.pk}", None) if request.user.has_role("links") else None
+    token = session_take(request.session, f"newlink_{link.pk}", pop=True) if request.user.has_role("links") else None
     url = f"{settings.KIDLINK_PUBLIC_URL}/i/{token}/" if token else None
     regs = list(link.registrations.all()) if request.user.has_role("registrations") else None
     share = None
@@ -220,7 +220,7 @@ def link_regenerate(request, pk):
     link.expires_at = max(link.expires_at, link_expiry(3))
     link.save(update_fields=["token_hash", "token_hint", "expires_at"])
     audit(request, "link_regenerated", str(link.pk))
-    request.session[f"newlink_{link.pk}"] = token
+    session_put(request.session, f"newlink_{link.pk}", token)
     messages.success(request, "Nouveau lien créé. L'ancien ne fonctionne plus.")
     return redirect("dev:link_detail", pk=pk)
 
@@ -302,8 +302,8 @@ def accounts(request):
     admins = User.objects.filter(kind=User.ADMIN).order_by("-is_principal", "full_name")
     has_admin = admins.filter(is_principal=True).exists()
     invites = Invitation.objects.filter(kind=Invitation.PRINCIPAL_ADMIN, used_at__isnull=True, revoked=False, expires_at__gt=timezone.now())
-    url = request.session.pop("principal_invite_url", None)
-    reset = request.session.pop("reset_link", None)
+    url = session_take(request.session, "principal_invite_url", pop=True)
+    reset = session_take(request.session, "reset_link", pop=True)
     return render(request, "dev/accounts.html", ctx("accounts", admins=admins, has_admin=has_admin, invites=invites, invite_url=url, reset=reset))
 
 
@@ -324,7 +324,7 @@ def principal_invite(request):
         expires_at=timezone.now() + timedelta(hours=48),
     )
     audit(request, "principal_invited")
-    request.session["principal_invite_url"] = f"{settings.KIDLINK_PUBLIC_URL}/inscription-administrateur/{token}/"
+    session_put(request.session, "principal_invite_url", f"{settings.KIDLINK_PUBLIC_URL}/inscription-administrateur/{token}/")
     return redirect("dev:accounts")
 
 
@@ -337,11 +337,8 @@ def account_action(request, pk):
         user.is_active = not user.is_active
         user.save(update_fields=["is_active"])
     elif action == "reset_2fa":
-        # Effacement volontaire du secret 2FA (faux positif bandit).
-        user.totp_secret = ""  # nosec B105
-        user.totp_confirmed = False
-        user.totp_last_step = 0
-        user.save(update_fields=["totp_secret", "totp_confirmed", "totp_last_step"])
+        url = reset_two_factor(user, created_by=request.user)
+        session_put(request.session, "reset_link", {"url": url, "name": user.full_name, "phone": wa_number(user.phone), "pk": user.pk, "kind": "code"})
     else:
         return redirect("dev:accounts")
     audit(request, f"admin_{action}", user.email)
@@ -369,7 +366,7 @@ def password_reset_link(request, pk):
         raise PermissionDenied
     url = create_password_reset_link(target, created_by=request.user)
     audit(request, "password_reset_link_created", target.email)
-    request.session["reset_link"] = {"url": url, "name": target.full_name, "phone": wa_number(target.phone), "pk": target.pk}
+    session_put(request.session, "reset_link", {"url": url, "name": target.full_name, "phone": wa_number(target.phone), "pk": target.pk})
     return back
 
 
@@ -432,18 +429,17 @@ def team_member(request, pk):
             member.save(update_fields=["is_active"])
             audit(request, "subdev_toggled", f"{member.email} actif={member.is_active}")
         elif request.POST.get("action") == "reset_2fa":
-            member.totp_secret = ""  # nosec B105
-            member.totp_confirmed = False
-            member.totp_last_step = 0
-            member.save(update_fields=["totp_secret", "totp_confirmed", "totp_last_step"])
+            url = reset_two_factor(member, created_by=request.user)
+            session_put(request.session, "reset_link", {"url": url, "name": member.full_name, "phone": wa_number(member.phone), "pk": member.pk, "kind": "code"})
             audit(request, "subdev_reset_2fa", member.email)
+            return redirect("dev:team_member", pk=member.pk)
         elif form.is_valid():
             member.roles = clean_roles(form.cleaned_data["roles"], DEV_ROLES)
             member.save(update_fields=["roles"])
             audit(request, "subdev_roles", f"{member.email} : {', '.join(member.roles)}")
         messages.success(request, "Modifications enregistrées.")
         return redirect("dev:team")
-    reset = request.session.pop("reset_link", None)
+    reset = session_take(request.session, "reset_link", pop=True)
     return render(request, "dev/team_member.html", ctx("team", member=member, form=form, reset=reset))
 
 

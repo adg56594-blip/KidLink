@@ -12,10 +12,9 @@ ce qui a été vérifié, rien de plus.
   double authentification active.
 - Script : [`security/pentest.py`](security/pentest.py) (rejouable, voir en bas).
 
-## Résultat de la campagne d'attaques : 52 vérifications, 0 faille
+## Résultat de la campagne d'attaques : 55 vérifications, 0 faille
 
-Campagne rejouée après la réorganisation des rôles (l'administrateur ne voit plus que « Les gains »,
-les développeurs gèrent tout).
+Dernière campagne : 15 décembre 2026, après correction des failles listées plus bas.
 
 ```
     [OK  ] Config · En-têtes de sécurité HTTP 
@@ -33,17 +32,17 @@ les développeurs gèrent tout).
     [OK  ] Auth · Rejeu d'un code 2FA déjà utilisé refusé — [True, False]
     [OK  ] Auth · Force brute du mot de passe bloquée (429 après 5 essais) — [200, 200, 200, 200, 200, 429, 429]
     [OK  ] Auth · Usurpation X-Forwarded-For ne contourne pas le blocage — [429, 429, 429]
-    [OK  ] Auth · Pas d'énumération des comptes (message + durée) — existant 114 ms / inconnu 122 ms, réponses identiques=True
-    [OK  ] Auth · Fixation de session impossible (nouvel identifiant à la connexion) — 3zoni7
+    [OK  ] Auth · Pas d'énumération des comptes (message + durée) — existant 125 ms / inconnu 120 ms, réponses identiques=True
+    [OK  ] Auth · Fixation de session impossible (nouvel identifiant à la connexion) — 23qbjp
     [OK  ] Auth · Cookie de session Secure + HttpOnly + SameSite — {'secure': True, 'httponly': True, 'samesite': 'Lax'}
     [OK  ] Auth · Déconnexion forcée par simple lien (GET) impossible — 405
     [OK  ] Auth · Redirection ouverte après connexion impossible — /espace/
     [OK  ] CSRF · 6 actions refusées sans jeton CSRF / depuis un autre site 
     [OK  ] CSRF · Formulaire d'inscription public protégé par CSRF — 403
-    [OK  ] CSRF · API de vérification : sans effet sensible (lecture seule, aucune donnée renvoyée) — {'status': 'valid', 'checked_at': '19/11/2026 à 13:42', 'event': 'Pèlerinage test'}
-    [OK  ] Accès · Administrateur (admin@t.bj) : uniquement « Les gains » (23 tentatives) 
-    [OK  ] Accès · Administrateur (sub@t.bj) : uniquement « Les gains » (23 tentatives) 
-    [OK  ] Accès · Page « Les gains » : aucune donnée d'enfant ni de famille 
+    [OK  ] CSRF · API de vérification : sans effet sensible (lecture seule, aucune donnée renvoyée) — {'status': 'valid', 'checked_at': '15/12/2026 à 08:14', 'event': 'Pèlerinage test'}
+    [OK  ] Accès · Administrateur : jamais de QR/PDF ni de pages techniques (24 tentatives) 
+    [OK  ] Accès · Aucun QR / code signé visible par l'administrateur 
+    [OK  ] Accès · Page d'accueil de l'administrateur : aucune donnée d'enfant ni de famille 
     [OK  ] Accès · Développeur principal : effacement possible à tout moment (formulaire affiché) 
     [OK  ] Accès · Identifiant inexistant -> 404 propre (pas d'erreur 500) 
     [OK  ] Accès · Sous-développeur limité à son rôle 
@@ -53,21 +52,24 @@ les développeurs gèrent tout).
     [OK  ] Injection · Injection SQL dans la recherche sans effet (ORM paramétré) — 0.1s
     [OK  ] Injection · API de vérification robuste aux entrées malformées 
     [OK  ] Injection · Routes publiques refusent les identifiants malformés — 404/404
-    [OK  ] Injection · Génération PDF avec noms hostiles sans plantage — 112593 octets
+    [OK  ] Injection · Génération PDF avec noms hostiles sans plantage — 118980 octets
     [OK  ] Injection · Nom de fichier PDF assaini (pas d'injection d'en-tête) — attachment; filename="bracelets-pelerinage-test-famille-xss-li.pdf"
-    [OK  ] Logique · Course : 30 envois simultanés sur un lien de 5 places — 5 acceptés, codes=[302, 403, 410]
+    [OK  ] Logique · Course : 30 envois simultanés sur un lien de 5 places — 5 inscription(s) en base, réponses={'ok': 5, '302': 9, '410': 16}
     [OK  ] Logique · Références SK-xxxx uniques sous concurrence (vérif. base ci-dessous) 
     [OK  ] Logique · Quotas absurdes ou incohérents refusés (7 cas) 
     [OK  ] Logique · Devinette de liens d'inscription : rien trouvé (40 essais, 192 bits) 
-    [OK  ] Logique · Invitation utilisée une seule fois même en simultané — [404, 404, 302, 404, 404, 404, 404, 404]
+    [OK  ] Logique · Invitation utilisée une seule fois même en simultané — [302, 404, 404, 404, 404, 404, 404, 404]
     [OK  ] QR · Bracelet authentique reconnu 
-    [OK  ] QR · 8 falsifications détectées 
+    [OK  ] QR · 9 falsifications détectées 
     [OK  ] QR · Signature transplantée sur un autre identifiant détectée 
     [OK  ] QR · Énumération d'identifiants : aucune information obtenue — {'forged'}
     [OK  ] QR · La page du bracelet ne contient aucune donnée (tout est dans le fragment local) 
+    [OK  ] Audit 15/12 · Site piégé : aucun cookie de session imposé (pas de déconnexion forcée) 
+    [OK  ] Audit 15/12 · Mot de passe seul : impossible de configurer sa propre 2FA sur un compte — connexion 302 -> page du code 403
+    [OK  ] Audit 15/12 · Aucun jeton de lien secret dans les journaux du serveur 
     [OK  ] DoS · Corps de requête énorme refusé — 400
     [OK  ] DoS · Trop de champs de formulaire refusés — 400
-    [OK  ] DoS · Mot de passe géant ne bloque pas le serveur — 200 en 0.13s
+    [OK  ] DoS · Mot de passe géant ne bloque pas le serveur — 200 en 0.11s
     [OK  ] DoS · Limitation de débit de l'API partagée entre les 3 processus — 59 acceptés puis 429
     [OK  ] DoS · En-têtes HTTP géants refusés — 431
 ```
@@ -76,11 +78,11 @@ Contrôles complémentaires :
 
 | Contrôle | Résultat |
 |---|---|
-| Vidage complet de la base (`pg_dump`) : recherche des noms, numéros, paroisses en clair | **0 occurrence** — tout est chiffré (Fernet) |
+| Vidage complet de la base (`pg_dump`) **et sessions décodées** : noms, numéros, paroisses, jetons de liens, liens de réinitialisation, secrets 2FA | **0 occurrence** (vérifié le 15/12 ; voir faille K : le 1er audit n'avait pas décodé les sessions) |
 | Mots de passe | Argon2id |
 | Liens d'inscription, invitations | seule une empreinte HMAC-SHA256 est stockée |
 | Secrets 2FA | chiffrés en base |
-| `pytest` (98 tests unitaires et d'intégration) | 98 réussis |
+| `pytest` (110 tests unitaires et d'intégration) | 110 réussis |
 | `bandit` (analyse statique Python) | 0 problème |
 | `pip-audit` (vulnérabilités connues des dépendances) | 0 vulnérabilité |
 | `manage.py check --deploy` | 0 avertissement |
@@ -98,6 +100,29 @@ Contrôles complémentaires :
 | Bannière du serveur web (nom et version) | Info | Masquée |
 | Adresses `/i/<jeton>/` écrites dans le journal d'accès | Faible | Journal d'accès gunicorn désactivé |
 | Malléabilité ECDSA : (r, n−s) était accepté par la vérification **hors ligne** (aucune donnée modifiable, rejeté en ligne) | Faible | Signatures « low-S » imposées à la création, côté serveur et dans le téléphone |
+
+## Audit du 15 décembre 2026 : 9 failles trouvées dans mon propre code, toutes corrigées
+
+Chaque faille a d'abord été **prouvée par une exploitation réelle**, puis corrigée, puis verrouillée
+par un test de non-régression (`tests/test_security_regressions.py`).
+
+| # | Faille | Gravité | Correction |
+|---|---|---|---|
+| I | **Prise de contrôle avec le seul mot de passe** : sur un compte dont le code de sécurité venait d'être réinitialisé (ou jamais configuré), quiconque connaissait le mot de passe pouvait enregistrer SON téléphone comme 2FA | **Haute** | La configuration d'un code exige un « ticket » : invitation d'inscription, ou lien unique « Nouveau code de sécurité » créé par un développeur (consommé au clic, pas à l'aperçu WhatsApp) |
+| H | **Devinette du code 2FA sur la durée** : 6 essais / 5 min sans plafond = 1 728 codes par jour | Moyenne | Plafond de 20 essais ratés par 24 h (connexion bloquée, journalisée) |
+| A | **Déconnexion forcée par un site piégé** : la récupération des jetons expirés créait une session même pour une demande venant d'un autre site, écrasant celle de la victime | Moyenne | Demandes d'un autre site : simple refus, rien n'est écrit |
+| K | **Données lisibles dans la table des sessions** (seulement encodées par Django) : nom et numéro des parents, liens d'inscription, liens de réinitialisation | Moyenne | Tout ce qui est sensible est chiffré dans la session |
+| B | **Jetons secrets écrits en clair** dans le journal de sécurité et les journaux du serveur (adresses `/i/…`, `/nouveau-mot-de-passe/…`) | Moyenne | Masquage systématique (`[jeton masqué]`) + filtre sur tous les journaux |
+| D | **Changement du WhatsApp affiché au patron sans mot de passe** (session volée → l'administrateur écrit au pirate) | Moyenne | Mot de passe exigé pour modifier son profil |
+| J | **Noms des enfants visibles via un lien désactivé** (ex. lien envoyé à la mauvaise personne) | Faible | Plus aucun nom affiché sur un lien désactivé ou expiré |
+| C | **Remplissage de la base** par des envois sans jeton (une session + une ligne de journal à chaque fois) | Faible | Limité à 20 par IP et par 10 min |
+| E | **Lien « mot de passe oublié » encore valable** après que la personne a changé elle-même son mot de passe | Faible | Les liens en attente sont annulés à chaque changement de mot de passe |
+
+Correctifs mineurs associés : redirection correcte après jeton expiré sur la page de réinitialisation ;
+`/healthz/` ne recalcule plus l'état des migrations à chaque appel (évitait une surcharge facile).
+
+**Conséquence pratique** : un compte dont le code de sécurité n'était pas encore configuré doit
+désormais recevoir un lien « Nouveau code de sécurité » (Compte administrateur / Équipe technique).
 
 ## Actions destructrices : double vérification
 

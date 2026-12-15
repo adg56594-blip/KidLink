@@ -1,0 +1,10 @@
+{% extends "auth/_layout.html" %}
+{% block title %}Code de sécurité à configurer{% endblock %}
+{% block auth %}
+<div class="auth-card">
+  <h1>Demandez votre lien de configuration</h1>
+  <p class="muted">Votre code de sécurité doit être (re)configuré. Pour protéger votre compte, cela n'est possible qu'avec le lien unique remis par vos développeurs (bouton « Nouveau code de sécurité »).</p>
+  <p class="muted">Ouvrez ce lien sur votre téléphone, puis reconnectez-vous.</p>
+  <a class="btn btn-wa btn-lg btn-block" href="https://wa.me/{{ dev_wa }}?text={{ "Bonjour, j'ai besoin d'un lien « Nouveau code de sécurité » pour Sèmè Kids."|urlencode }}" target="_blank" rel="noopener noreferrer"><svg class="ic"><use href="#i-wa"/></svg> Écrire aux développeurs</a>
+</div>
+{% endblock %}

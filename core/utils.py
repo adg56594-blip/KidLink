@@ -67,6 +67,27 @@ def wa_number(p: str) -> str:
     return re.sub(r"\D", "", p or "")
 
 
+# Adresses contenant un jeton secret : on ne les écrit JAMAIS en clair (journaux, journal de sécurité).
+SECRET_PATH_RE = re.compile(r"/(i|invitation|inscription-administrateur|nouveau-mot-de-passe|nouveau-code)/[A-Za-z0-9_\-]{8,}")
+
+
+def redact(text: str) -> str:
+    return SECRET_PATH_RE.sub(lambda m: f"/{m.group(1)}/[jeton masqué]", text or "")
+
+
+class RedactSecretsFilter:
+    """Filtre de journalisation : masque les jetons secrets dans tous les messages."""
+
+    def filter(self, record):
+        try:
+            record.msg = redact(str(record.msg))
+            if record.args:
+                record.args = tuple(redact(str(a)) if isinstance(a, str) else a for a in (record.args if isinstance(record.args, tuple) else (record.args,)))
+        except Exception:  # nosec B110
+            pass
+        return True
+
+
 def audit(request, action: str, detail: str = "", actor=None):
     from .models import AuditLog
 
@@ -75,6 +96,27 @@ def audit(request, action: str, detail: str = "", actor=None):
         actor=user,
         actor_label=f"{user.full_name} <{user.email}>" if user else "",
         action=action,
-        detail=detail[:300],
+        detail=redact(detail)[:300],
         ip_hash=crypto.anonymize_ip(client_ip(request)) if request else "",
     )
+
+
+def session_put(session, key, value):
+    """Range une donnée sensible dans la session, CHIFFRÉE (la table des sessions n'est sinon
+    qu'encodée, lisible en cas de fuite de la base)."""
+    import json
+
+    session[key] = crypto.encrypt(json.dumps(value))
+
+
+def session_take(session, key, default=None, pop=False):
+    """Lit (et éventuellement retire) une donnée rangée par session_put."""
+    import json
+
+    raw = session.pop(key, None) if pop else session.get(key)
+    if not raw or not isinstance(raw, str):
+        return default
+    try:
+        return json.loads(crypto.decrypt(raw))
+    except ValueError:
+        return default

@@ -9,12 +9,13 @@ from django.http import Http404
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from .. import crypto
 from ..forms import ChangePasswordForm, LoginForm, NewPasswordForm, OTPForm, ProfileForm, SetPasswordForm
 from ..models import Invitation, User
 from ..security import two_factor_paused_until
+from ..services import revoke_reset_links
 from ..utils import audit, client_ip, rate_limited, reset_rate
 
 
@@ -64,6 +65,8 @@ def login_view(request):
 
 
 REMEMBER_SECONDS = 30 * 24 * 3600
+ENROLL_KEY = "enroll_user"  # « ticket » d'enrôlement 2FA, posé par une invitation ou un lien « nouveau code »
+OTP_DAILY_MAX = 20
 
 
 def apply_remember(request):
@@ -104,12 +107,24 @@ def otp_view(request):
         audit(request, "login_ok_2fa_paused")
         return redirect(_home_for(user))
     enrolling = not user.totp_confirmed
+    if enrolling and request.session.get(ENROLL_KEY) != user.pk:
+        # Connaître le mot de passe ne suffit pas pour configurer un code : il faut le lien remis
+        # par les développeurs (invitation ou « nouveau code de sécurité »).
+        audit(request, "otp_enrollment_refused")
+        logout(request)
+        return render(request, "auth/enroll_needed.html", status=403)
     if enrolling and not request.session.get("totp_pending"):
         request.session["totp_pending"] = crypto.encrypt(pyotp.random_base32())
     secret = crypto.decrypt(request.session["totp_pending"]) if enrolling else user.totp_secret
 
     form = OTPForm(request.POST or None)
     if request.method == "POST":
+        if rate_limited(f"otp-day:{user.pk}", OTP_DAILY_MAX, 86400):
+            # Plafond sur 24 h : rend la devinette du code impossible même sur des mois.
+            audit(request, "otp_locked_24h")
+            logout(request)
+            messages.error(request, "Trop de codes erronés aujourd'hui : connexion bloquée 24 h par sécurité. Contactez vos développeurs.")
+            return redirect("auth:login")
         if rate_limited(f"otp:{user.pk}", 6, 300):
             audit(request, "otp_throttled")
             logout(request)
@@ -122,6 +137,7 @@ def otp_view(request):
                     user.totp_secret = secret
                     user.totp_confirmed = True
                     request.session.pop("totp_pending", None)
+                    request.session.pop(ENROLL_KEY, None)
                     audit(request, "otp_enrolled")
                 user.totp_last_step = step
                 user.last_login = timezone.now()
@@ -130,6 +146,7 @@ def otp_view(request):
                 request.session["otp_ok"] = True
                 apply_remember(request)
                 reset_rate(f"otp:{user.pk}")
+                reset_rate(f"otp-day:{user.pk}")
                 audit(request, "login_ok")
                 return redirect(request.session.pop("after_otp", None) or _home_for(user))
             form.add_error("code", "Code incorrect ou déjà utilisé.")
@@ -156,7 +173,7 @@ def accept_invitation(request, token):
     if rate_limited(f"invite:{ip}", 20, 600):
         raise Http404
     inv = Invitation.objects.filter(token_hash=crypto.token_hash(token)).select_related("created_by").first()
-    if inv is None or not inv.usable or inv.kind == Invitation.PASSWORD_RESET:
+    if inv is None or not inv.usable or inv.kind in (Invitation.PASSWORD_RESET, Invitation.TOTP_RESET):
         return render(request, "auth/invite_invalid.html", status=404)
     principal = inv.kind in (Invitation.PRINCIPAL_ADMIN, Invitation.LEAD_DEV)
     kind = User.DEVELOPER if inv.kind in (Invitation.SUB_DEV, Invitation.LEAD_DEV) else User.ADMIN
@@ -190,6 +207,7 @@ def accept_invitation(request, token):
         audit(request, "account_created", f"{user.title} : {user.email}", actor=user)
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         request.session["otp_ok"] = False
+        request.session[ENROLL_KEY] = user.pk
         if two_factor_paused_until():
             request.session["otp_ok"] = True
             return redirect(_home_for(user))
@@ -206,6 +224,9 @@ def change_password(request):
     is_profile = request.method == "POST" and request.POST.get("action") == "profile"
     profile = ProfileForm(request.POST if is_profile else None, initial={"full_name": request.user.full_name, "phone": request.user.phone})
     if is_profile:
+        if profile.is_valid() and not request.user.check_password(profile.cleaned_data["password"]):
+            profile.add_error("password", "Mot de passe incorrect.")
+            audit(request, "profile_update_refused")
         if profile.is_valid():
             request.user.full_name = profile.cleaned_data["full_name"]
             request.user.phone = profile.cleaned_data["phone"]
@@ -220,6 +241,7 @@ def change_password(request):
         request.user.set_password(form.cleaned_data["password1"])
         request.user.save(update_fields=["password"])
         update_session_auth_hash(request, request.user)
+        revoke_reset_links(request.user, [Invitation.PASSWORD_RESET])
         audit(request, "password_changed")
         messages.success(request, "Mot de passe modifié.")
         return redirect(request.path)
@@ -250,8 +272,37 @@ def reset_password(request, token):
             user.save(update_fields=["password"])  # toutes les sessions ouvertes de ce compte sont fermées
             inv.used_at = timezone.now()
             inv.save(update_fields=["used_at"])
-        reset_rate(f"login-acc:{user.email}")
+            revoke_reset_links(user, [Invitation.PASSWORD_RESET])  # les autres liens éventuels
         audit(request, "password_reset_done", user.email, actor=user)
+        if not user.totp_confirmed:
+            request.session[ENROLL_KEY] = user.pk
         messages.success(request, "Mot de passe changé. Connectez-vous avec votre nouveau mot de passe et votre code de sécurité.")
         return redirect("auth:login")
     return render(request, "auth/reset_password.html", {"form": form, "target": user})
+
+
+@require_http_methods(["GET", "POST"])
+def totp_reset(request, token):
+    """Lien « nouveau code de sécurité » remis par les développeurs : autorise CE navigateur à
+    configurer un nouveau code pour CE compte, après connexion avec le mot de passe.
+    Consommé seulement au clic (l'aperçu automatique de WhatsApp ne doit pas le griller)."""
+    ip = client_ip(request)
+    if rate_limited(f"reset:{ip}", 20, 600):
+        raise Http404
+    inv = Invitation.objects.filter(token_hash=crypto.token_hash(token), kind=Invitation.TOTP_RESET).select_related("target").first()
+    if inv is None or not inv.usable or inv.target is None or not inv.target.is_active:
+        return render(request, "auth/invite_invalid.html", status=404)
+    if request.method == "GET":
+        return render(request, "auth/totp_reset.html", {"target": inv.target})
+    with transaction.atomic():
+        inv = Invitation.objects.select_for_update().get(pk=inv.pk)
+        if not inv.usable:
+            return render(request, "auth/invite_invalid.html", status=404)
+        inv.used_at = timezone.now()
+        inv.save(update_fields=["used_at"])
+    if request.user.is_authenticated:
+        logout(request)
+    request.session[ENROLL_KEY] = inv.target.pk
+    audit(request, "totp_reset_link_used", inv.target.email, actor=inv.target)
+    messages.success(request, "Connectez-vous avec votre mot de passe : vous scannerez ensuite votre nouveau code de sécurité.")
+    return redirect("auth:login")

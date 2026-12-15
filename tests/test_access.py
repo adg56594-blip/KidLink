@@ -357,7 +357,7 @@ def test_suspended_account_is_logged_out(client, admin):
 def test_csrf_enforced(admin):
     """Sans jeton valide, la connexion n'a pas lieu (on recharge simplement la page)."""
     c = Client(enforce_csrf_checks=True)
-    r = c.post("/connexion/", {"email": admin.email, "password": PWD})
+    r = c.post("/connexion/", {"email": admin.email, "password": PWD}, HTTP_ORIGIN="http://testserver")
     assert r.status_code == 302 and "rt=1" in r["Location"]
     assert "_auth_user_id" not in c.session
 
@@ -427,7 +427,7 @@ def test_gestion_manifest_opens_login(client, db):
 
 def test_dev_phone_shown_to_admin(client, lead_dev, admin):
     staff_client(client, lead_dev)
-    client.post("/dev/compte/", {"action": "profile", "full_name": "Modeste Dev", "phone": "01 67 32 43 61"})
+    client.post("/dev/compte/", {"action": "profile", "full_name": "Modeste Dev", "phone": "01 67 32 43 61", "password": PWD})
     c = Client()
     staff_client(c, admin)
     page = c.get("/espace/").content.decode()
@@ -601,20 +601,20 @@ def test_expired_security_token_on_login_recovers_gracefully(admin):
 
     token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', page.content.decode()).group(1)
     c.cookies["kl_csrf"] = "jeton-perime-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"  # le jeton du formulaire ne correspond plus
-    r = c.post("/connexion/", {"csrfmiddlewaretoken": token, "email": admin.email, "password": PWD})
+    r = c.post("/connexion/", {"csrfmiddlewaretoken": token, "email": admin.email, "password": PWD}, HTTP_ORIGIN="http://testserver")
     assert r.status_code == 302 and r["Location"].startswith("/connexion/?")
     page = c.get(r["Location"]).content.decode()
     assert "la page vient d" in page and f'value="{admin.email}"' in page  # e-mail déjà rempli, pas d'erreur
     assert "Session expirée" not in page
     # Le nouvel essai fonctionne
     token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', page).group(1)
-    r = c.post(r["Location"], {"csrfmiddlewaretoken": token, "email": admin.email, "password": PWD})
+    r = c.post(r["Location"], {"csrfmiddlewaretoken": token, "email": admin.email, "password": PWD}, HTTP_ORIGIN="http://testserver")
     assert r.status_code == 302 and r["Location"].endswith("/connexion/code/")
 
 
 def test_cookies_blocked_explained(admin):
     c = Client(enforce_csrf_checks=True)
-    r = c.post("/connexion/?rt=1", {"email": admin.email, "password": PWD})  # aucun cookie envoyé
+    r = c.post("/connexion/?rt=1", {"email": admin.email, "password": PWD}, HTTP_ORIGIN="http://testserver")  # aucun cookie envoyé
     assert r.status_code == 403 and "Cookies bloqués" in r.content.decode()
 
 
@@ -627,7 +627,7 @@ def test_expired_token_on_family_form_keeps_typed_data(link_factory):
     c = Client(enforce_csrf_checks=True)
     c.get(f"/i/{link.raw_token}/")
     c.cookies["kl_csrf"] = "jeton-perime-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    r = c.post(f"/i/{link.raw_token}/", {**CHILD, "csrfmiddlewaretoken": "faux" * 8})
+    r = c.post(f"/i/{link.raw_token}/", {**CHILD, "csrfmiddlewaretoken": "faux" * 8}, HTTP_ORIGIN="http://testserver")
     assert r.status_code == 302
     page = c.get(r["Location"]).content.decode()
     assert 'value="Rosine Hounsou"' in page and 'value="Paroisse Akpakpa"' in page
@@ -635,7 +635,8 @@ def test_expired_token_on_family_form_keeps_typed_data(link_factory):
 
 
 def test_expired_token_on_logout_button_returns_to_page(admin):
-    c = Client(enforce_csrf_checks=True)
+    c = Client()
     staff_client(c, admin)
-    r = c.post("/deconnexion/", HTTP_REFERER="http://testserver/espace/")
+    c.handler.enforce_csrf_checks = True  # à partir d'ici, jeton exigé (page restée ouverte)
+    r = c.post("/deconnexion/", HTTP_REFERER="http://testserver/espace/", HTTP_ORIGIN="http://testserver")
     assert r.status_code == 302 and r["Location"].startswith("/espace/?")

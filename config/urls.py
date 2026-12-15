@@ -19,6 +19,7 @@ auth_patterns = [
     re_path(r"^invitation/(?P<token>[A-Za-z0-9_\-]{20,64})/$", auth.accept_invitation, name="invite"),
     re_path(r"^inscription-administrateur/(?P<token>[A-Za-z0-9_\-]{20,64})/$", auth.accept_invitation, name="register_admin"),
     re_path(r"^nouveau-mot-de-passe/(?P<token>[A-Za-z0-9_\-]{20,64})/$", auth.reset_password, name="reset_password"),
+    re_path(r"^nouveau-code/(?P<token>[A-Za-z0-9_\-]{20,64})/$", auth.totp_reset, name="totp_reset"),
 ]
 
 # Administrateur : il ne fait que regarder les gains.

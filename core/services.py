@@ -70,6 +70,38 @@ def reset_all_data(user=None):
 RESET_LINK_HOURS = 24
 
 
+def revoke_reset_links(user, kinds=None):
+    """Annule les liens de réinitialisation encore valides d'un compte (ex. après un changement de mot de passe)."""
+    from .models import Invitation
+
+    kinds = kinds or [Invitation.PASSWORD_RESET, Invitation.TOTP_RESET]
+    Invitation.objects.filter(target=user, kind__in=kinds, used_at__isnull=True).update(revoked=True)
+
+
+def reset_two_factor(target, created_by=None):
+    """Efface le code de sécurité d'un compte ET crée le lien unique (24 h) qui seul permettra d'en
+    configurer un nouveau. Sans ce lien, connaître le mot de passe ne suffit pas à s'enrôler."""
+    from datetime import timedelta
+
+    from django.conf import settings
+
+    from . import crypto
+    from .models import Invitation
+
+    target.totp_secret = ""  # nosec B105
+    target.totp_confirmed = False
+    target.totp_last_step = 0
+    target.save(update_fields=["totp_secret", "totp_confirmed", "totp_last_step"])
+    revoke_reset_links(target, [Invitation.TOTP_RESET])
+    token = crypto.new_token(32)
+    Invitation.objects.create(
+        kind=Invitation.TOTP_RESET, target=target, email=target.email, full_name=target.full_name,
+        token_hash=crypto.token_hash(token), created_by=created_by,
+        expires_at=timezone.now() + timedelta(hours=RESET_LINK_HOURS),
+    )
+    return f"{settings.KIDLINK_PUBLIC_URL}/nouveau-code/{token}/"
+
+
 def create_password_reset_link(target, created_by=None):
     """Lien unique (24 h) pour choisir un nouveau mot de passe. Les anciens liens du compte sont annulés.
     Le code de sécurité à 6 chiffres reste exigé à la connexion : le lien seul ne suffit pas pour entrer."""
@@ -80,7 +112,7 @@ def create_password_reset_link(target, created_by=None):
     from . import crypto
     from .models import Invitation
 
-    Invitation.objects.filter(kind=Invitation.PASSWORD_RESET, target=target, used_at__isnull=True).update(revoked=True)
+    revoke_reset_links(target, [Invitation.PASSWORD_RESET])
     token = crypto.new_token(32)
     Invitation.objects.create(
         kind=Invitation.PASSWORD_RESET, target=target, email=target.email, full_name=target.full_name,

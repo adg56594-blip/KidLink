@@ -113,11 +113,13 @@ class Invitation(models.Model):
     PRINCIPAL_ADMIN = "principal_admin"
     SUB_DEV = "sub_dev"
     PASSWORD_RESET = "password_reset"  # nosec B105
+    TOTP_RESET = "totp_reset"
     KINDS = [
         (LEAD_DEV, "Développeur principal"),
         (PRINCIPAL_ADMIN, "Administrateur"),
         (SUB_DEV, "Sous-développeur"),
         (PASSWORD_RESET, "Nouveau mot de passe"),
+        (TOTP_RESET, "Nouveau code de sécurité"),
     ]
     kind = models.CharField(max_length=20, choices=KINDS)
     email = models.EmailField(blank=True)

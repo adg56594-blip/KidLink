@@ -26,15 +26,28 @@ RETRY_FIELDS = {
 }
 
 
-# Adresses qui n'acceptent que des envois (pas de page à afficher).
+# Adresses de la console qui n'acceptent que des envois (pas de page à afficher).
 POST_ONLY_SEGMENTS = ("/activer/", "/regenerer/", "/bracelet/", "/action/", "/annuler/", "/administrateur/inscription/", "/mot-de-passe/")
 
 
+def _same_origin(request) -> bool:
+    """La demande vient-elle d'une page de NOTRE site ? (Origin, sinon Referer)."""
+    good = ("https" if request.is_secure() else "http") + "://" + request.get_host()
+    origin = request.META.get("HTTP_ORIGIN")
+    if origin:
+        return origin == good
+    return request.META.get("HTTP_REFERER", "").startswith(good + "/")
+
+
 def csrf_failure(request, reason=""):
-    """Jeton anti-falsification expiré ou absent (page restée ouverte, ré-affichée par le navigateur,
-    lien ouvert depuis WhatsApp…). Au lieu d'une page d'erreur : on recharge le formulaire avec un
-    jeton neuf, on remet ce qui avait été tapé, et on invite à réessayer. La protection reste entière :
-    la demande d'origine n'est PAS exécutée."""
+    """Jeton anti-falsification expiré ou absent.
+
+    - Demande venant d'une page de NOTRE site (page restée ouverte, ré-affichée par Safari,
+      lien ouvert depuis WhatsApp…) : on recharge le formulaire avec un jeton neuf, on remet ce qui
+      avait été tapé et on invite à réessayer. Rien n'est exécuté.
+    - Demande venant d'un AUTRE site (attaque) : simple refus, sans créer de session ni écrire quoi
+      que ce soit (sinon une page piégée pourrait écraser la session de la victime et la déconnecter).
+    - Au-delà de 20 refus en 10 min pour une même adresse IP : simple refus, sans rien écrire."""
     import logging
     from urllib.parse import urlsplit
 
@@ -43,24 +56,23 @@ def csrf_failure(request, reason=""):
     from django.http import HttpResponseRedirect
     from django.utils.http import url_has_allowed_host_and_scheme
 
-    logging.getLogger("kidlink").warning("CSRF refusé sur %s : %s", request.path, reason)
-    try:
-        from ..utils import audit
+    from ..utils import audit, client_ip, rate_limited, redact, session_put
 
-        ua = request.META.get("HTTP_USER_AGENT", "")
-        device = "iPhone" if "iPhone" in ua else ("Android" if "Android" in ua else "autre")
-        inapp = " (navigateur WhatsApp)" if "WhatsApp" in ua or "FBAN" in ua else ""
-        audit(request, "security_token_refreshed", f"{request.path} · {reason[:80]} · {device}{inapp}")
-    except Exception:  # nosec B110
-        pass
     path = request.path
-    if path == "/deconnexion/" or any(seg in path for seg in POST_ONLY_SEGMENTS):
+    logging.getLogger("kidlink").warning("CSRF refusé sur %s : %s", redact(path), reason)
+    if not _same_origin(request) or rate_limited(f"csrf:{client_ip(request)}", 20, 600):
+        return render(request, "public/error.html", {
+            "code": 403, "title": "Demande refusée", "text": "Cette demande ne vient pas d'une page de Sèmè Kids. Ouvrez le site puis réessayez."}, status=403)
+    ua = request.META.get("HTTP_USER_AGENT", "")
+    device = "iPhone" if "iPhone" in ua else ("Android" if "Android" in ua else "autre")
+    inapp = " (navigateur WhatsApp)" if "WhatsApp" in ua or "FBAN" in ua else ""
+    audit(request, "security_token_refreshed", f"{redact(path)} · {reason[:80]} · {device}{inapp}")
+    if path == "/deconnexion/" or (path.startswith("/dev/") and any(seg in path for seg in POST_ONLY_SEGMENTS)):
         # Bouton sans page à lui (ex. « Se déconnecter ») : retour sur la page d'où l'on vient.
         ref = request.META.get("HTTP_REFERER", "")
         ok = ref and url_has_allowed_host_and_scheme(ref, allowed_hosts={request.get_host()}, require_https=request.is_secure())
         path = (urlsplit(ref).path or "/") if ok else "/"
     retried = request.GET.get("rt") == "1"
-
     cookies_blocked = retried and settings.CSRF_COOKIE_NAME not in request.COOKIES
     if cookies_blocked or not url_has_allowed_host_and_scheme(path, allowed_hosts={request.get_host()}):
         # Après une actualisation, le cookie de sécurité n'est toujours pas renvoyé : cookies bloqués.
@@ -71,7 +83,7 @@ def csrf_failure(request, reason=""):
         }, status=403)
     for prefix, fields in RETRY_FIELDS.items():
         if path.startswith(prefix):
-            request.session["form_retry"] = {"path": path, "data": {f: request.POST.get(f, "")[:120] for f in fields}}
+            session_put(request.session, "form_retry", {"path": path, "data": {f: request.POST.get(f, "")[:120] for f in fields}})
             break
     messages.warning(request, "Pour votre sécurité, la page vient d'être actualisée. Vérifiez puis appuyez à nouveau sur le bouton.")
     params = request.GET.copy()
@@ -81,7 +93,9 @@ def csrf_failure(request, reason=""):
 
 def pop_retry(request):
     """Données à remettre dans le formulaire après une actualisation de sécurité (ou {})."""
-    r = request.session.get("form_retry")
+    from ..utils import session_take
+
+    r = session_take(request.session, "form_retry")
     if r and r.get("path") == request.path:
         request.session.pop("form_retry", None)
         return r.get("data") or {}
